@@ -1,0 +1,37 @@
+name: Package Crestland standalone Netlify site
+on:
+  push:
+    branches: [crestland-gallery-prep]
+    paths: [.github/workflows/crestland-netlify-package.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate site and package
+        run: |
+          cd production/204-crestland
+          python - <<'PY'
+          from pathlib import Path
+          import json, hashlib
+          rows=json.loads(Path('manifest.json').read_text())
+          assert len(rows)==48
+          assert len(list(Path('photos').glob('*.jpg')))==48
+          assert len({x['sha256'] for x in rows})==48
+          for x in rows:
+              assert hashlib.sha256(Path(x['path']).read_bytes()).hexdigest()==x['sha256']
+          assert Path('index.html').read_text().count('<img ')==48
+          Path('_headers').write_text('/*\n  X-Robots-Tag: noindex, nofollow\n  X-Content-Type-Options: nosniff\n')
+          Path('robots.txt').write_text('User-agent: *\nDisallow: /\n')
+          print('48 verified photographs and index.html at deployment root')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Crestland204-Netlify-Site
+          path: production/204-crestland/
+          if-no-files-found: error
+          retention-days: 7
