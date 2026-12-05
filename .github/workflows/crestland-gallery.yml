@@ -1,0 +1,65 @@
+name: Prepare Crestland production gallery
+on:
+  push:
+    branches: [crestland-gallery-prep]
+    paths: [.github/workflows/crestland-gallery.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install Pillow requests
+      - name: Retrieve and verify original MLS photos
+        shell: bash
+        run: |
+          python - <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          from PIL import Image, ImageOps
+          from pathlib import Path
+          import requests, io, hashlib, json, html
+          from requests.adapters import HTTPAdapter
+          root=Path('production/204-crestland')
+          photos=root/'photos'
+          photos.mkdir(parents=True,exist_ok=True)
+          base='https://d37ukvrrv3in12.cloudfront.net/listings/48f22ffc-29d3-49b4-9e48-91307003edd5/'
+          source='https://www.homefront.com/homes/nc/greensboro/property/204-crestland-avenue-672f0de4-83cf-3e5e-ae1f-05e7a18c7a90'
+          def retrieve(n):
+              errors=[]
+              for size in ['l','xl']:
+                  url=f'{base}{size}/{n}.jpg'
+                  try:
+                      r=requests.get(url,headers={'User-Agent':'Mozilla/5.0','Referer':source,'Accept':'image/*,*/*'},timeout=(8,20))
+                      r.raise_for_status()
+                      im=ImageOps.exif_transpose(Image.open(io.BytesIO(r.content))).convert('RGB')
+                      if min(im.size)<240: raise ValueError('image too small')
+                      im.thumbnail((1800,1800),Image.Resampling.LANCZOS)
+                      dest=photos/f'{n:02d}.jpg'
+                      im.save(dest,quality=93,optimize=True)
+                      digest=hashlib.sha256(dest.read_bytes()).hexdigest()
+                      return {'number':n,'path':f'photos/{n:02d}.jpg','width':im.width,'height':im.height,'sha256':digest,'source':url}
+                  except Exception as e: errors.append(str(e))
+              raise RuntimeError(f'Photo {n}: {errors}')
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              manifest=list(pool.map(retrieve,range(1,49)))
+          assert len(manifest)==48 and len({x['sha256'] for x in manifest})==48
+          (root/'manifest.json').write_text(json.dumps(manifest,indent=2))
+          order=[5,4,3,1,2]+[i for i in range(1,49) if i not in [5,4,3,1,2]]
+          cards=''.join(f'<figure><a href="photos/{i:02d}.jpg"><img src="photos/{i:02d}.jpg" loading="lazy" alt="204 Crestland Avenue, property photograph {i:02d}"></a><figcaption>Photograph {i:02d}</figcaption></figure>' for i in order)
+          page='''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>204 Crestland Avenue | Production Gallery</title><style>*{box-sizing:border-box}body{margin:0;background:#FFFDF8;color:#283332;font:16px/1.55 Arial,sans-serif}main{max-width:1200px;margin:auto;padding:28px 20px 48px}header{border-top:4px solid #24776E;padding:25px 0 22px;border-bottom:1px solid #d9e0da;margin-bottom:24px}small{font-size:12px;font-weight:700;letter-spacing:1.5px;color:#24776E}h1{font:normal clamp(32px,5vw,52px)/1.12 Georgia,serif;margin:10px 0}p{max-width:750px;color:#53635e}.cta{display:inline-block;padding:11px 24px;border:1px solid #24776E;background:white;color:#24776E;font-weight:bold;text-decoration:none}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:20px}figure{margin:0;border:1px solid #d9e0da;background:white}figure a{display:block}img{width:100%;aspect-ratio:4/3;object-fit:contain;display:block}figcaption{padding:10px 14px;color:#53635e;font-size:13px}footer{border-top:1px solid #d9e0da;margin-top:28px;padding-top:16px;font-size:13px;color:#53635e}</style></head><body><main><header><small>RESIDENTIAL PRODUCTION LOCATION | GREENSBORO, NORTH CAROLINA</small><h1>204 Crestland Avenue</h1><p>Explore the property's interior and exterior photographs for furniture, home decor and lifestyle photography. Select any image to view it in full size.</p><p><strong>48 property photographs</strong></p><a class="cta" href="https://portal.onehome.com/en-US/consumer-share/NDg2MzgzNTYjVFJJQUQjMzMwOSMx">MLS Listing</a></header><div class="grid">CARDS</div><footer>Photography: Triad MLS, listing 1243436. All photographs are stored with this gallery.</footer></main></body></html>'''
+          (root/'index.html').write_text(page.replace('CARDS',cards),encoding='utf-8')
+          print('VERIFIED: 48 unique local images; gallery HTML references only local photos.')
+          PY
+      - name: Save verified gallery on preparation branch only
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add production/204-crestland
+          git commit -m "Add verified 48-photo Crestland production gallery"
+          git push origin HEAD:crestland-gallery-prep
